@@ -1,7 +1,6 @@
 use starknet::ContractAddress;
 
-/// Struct representing token-specific fee settings.
-#[derive(Drop, Serde, starknet::Store, Copy)]
+#[derive(Drop, Serde, Copy, starknet::Store)]
 pub struct TokenFeeSettings {
     pub sender_to_provider: u64,
     pub provider_to_aggregator: u64,
@@ -120,19 +119,19 @@ pub mod GatewaySettingManagerComponent {
             let is_supported = self.is_token_supported.entry(token).read();
             assert(is_supported == 1, 'Gateway: token not supported');
 
-            let max_bps: u64 = self.max_bps.read().try_into().unwrap();
-            assert(sender_to_provider <= max_bps, 'Invalid sender_to_provider');
-            assert(provider_to_aggregator <= max_bps, 'Invalid provider_to_aggregator');
-            assert(sender_to_aggregator <= max_bps, 'Invalid sender_to_aggregator');
-            assert(provider_to_aggregator_fx <= max_bps, 'Invalid provider_to_agg_fx');
+            let max: u64 = self.max_bps.read().try_into().unwrap();
+            assert(sender_to_provider <= max, 'Invalid sender_to_provider');
+            assert(provider_to_aggregator <= max, 'Invalid provider_to_aggregator');
+            assert(sender_to_aggregator <= max, 'Invalid sender_to_aggregator');
+            assert(provider_to_aggregator_fx <= max, 'Invalid provider_to_agg_fx');
 
-            let fee_settings = TokenFeeSettings {
+            let settings = TokenFeeSettings {
                 sender_to_provider,
                 provider_to_aggregator,
                 sender_to_aggregator,
                 provider_to_aggregator_fx,
             };
-            self.token_fee_settings.entry(token).write(fee_settings);
+            self.token_fee_settings.entry(token).write(settings);
 
             self
                 .emit(
