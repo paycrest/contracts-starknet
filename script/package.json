@@ -8,7 +8,10 @@
     "set-fee-settings": "ts-node setTokenFeeSettings.ts",
     "update-addresses": "ts-node updateProtocolAddresses.ts",
     "upgrade": "ts-node upgrade.ts",
-    "check-status": "ts-node checkStatus.ts"
+    "check-status": "ts-node checkStatus.ts",
+    "deployer-info": "ts-node getDeployerInfo.ts",
+    "test-webhook": "ts-node test-paycrest-webhook.ts",
+    "listen-webhook": "ts-node webhook-listener.ts"
   },
   "keywords": [
     "starknet",

@@ -8,10 +8,12 @@ pub mod Gateway {
     use openzeppelin_token::erc20::interface::{IERC20Dispatcher, IERC20DispatcherTrait};
     use openzeppelin_upgrades::UpgradeableComponent;
     use openzeppelin_upgrades::interface::IUpgradeable;
-    use paycrest::contracts::GatewaySettingManager::GatewaySettingManagerComponent;
+    use paycrest::contracts::GatewaySettingManager::{
+        GatewaySettingManagerComponent, TokenFeeSettings,
+    };
     use paycrest::interfaces::IGateway::{
-        FxTransferFeeSplit, IGateway, LocalTransferFeeSplit, Order, OrderCreated, OrderRefunded,
-        SenderFeeTransferred, SettleIn, SettleOut,
+        IGateway, Order, OrderCreated, OrderRefunded, SenderFeeTransferred, SettleIn, SettleOut,
+        TransferFeeSplit,
     };
     use starknet::storage::*;
     use starknet::{ContractAddress, get_caller_address};
@@ -75,8 +77,7 @@ pub mod Gateway {
         SettleIn: SettleIn,
         OrderRefunded: OrderRefunded,
         SenderFeeTransferred: SenderFeeTransferred,
-        LocalTransferFeeSplit: LocalTransferFeeSplit,
-        FxTransferFeeSplit: FxTransferFeeSplit,
+        TransferFeeSplit: TransferFeeSplit,
     }
 
     #[constructor]
@@ -120,20 +121,16 @@ pub mod Gateway {
     fn set_token_fee_settings(
         ref self: ContractState,
         token: ContractAddress,
-        sender_to_provider: u64,
-        provider_to_aggregator: u64,
-        sender_to_aggregator: u64,
-        provider_to_aggregator_fx: u64,
+        sender_to_treasury: u64,
+        provider_to_treasury: u64,
     ) {
         self.ownable.assert_only_owner();
         self
             .gateway_setting_manager
             .set_token_fee_settings(
                 token,
-                sender_to_provider,
-                provider_to_aggregator,
-                sender_to_aggregator,
-                provider_to_aggregator_fx,
+                sender_to_treasury,
+                provider_to_treasury,
             );
     }
 
@@ -193,17 +190,11 @@ pub mod Gateway {
 
             let max_bps = self.gateway_setting_manager.get_max_bps();
 
-            // Determine protocol fee based on rate
-            let protocol_fee = if rate == 100 {
-                // Local transfer (rate = 1 encoded as 100): no protocol fee
-                assert(sender_fee > 0, 'SenderFeeIsZero');
-                0_u256
-            } else {
-                // FX transfer: use token-specific providerToAggregatorFx
-                let settings = self.gateway_setting_manager.get_token_fee_settings(token);
-                assert(settings.provider_to_aggregator_fx > 0, 'TokenFeeSettingsNotConfigured');
-                (amount * settings.provider_to_aggregator_fx.into()) / max_bps
-            };
+            let settings = self.gateway_setting_manager.get_token_fee_settings(token);
+            let mut protocol_fee = 0;
+            if settings.provider_to_treasury > 0 {
+                protocol_fee = (amount * settings.provider_to_treasury.into()) / max_bps;
+            }
 
             let new_order = Order {
                 sender: caller,
@@ -260,7 +251,6 @@ pub mod Gateway {
 
             // Save fields before consuming order_data (Order is not Copy)
             let order_token = order_data.token;
-            let order_protocol_fee = order_data.protocol_fee;
             let order_sender_fee = order_data.sender_fee;
             let order_sender_fee_recipient = order_data.sender_fee_recipient;
             let order_amount = order_data.amount;
@@ -268,6 +258,12 @@ pub mod Gateway {
 
             if order_current_bps == 0 {
                 order_data.is_fulfilled = true;
+                if order_sender_fee != 0 {
+                    self
+                        ._handle_transfer_fee_splitting(
+                            order_id, order_token, order_sender_fee_recipient, order_sender_fee,
+                        );
+                }
             }
 
             let mut lp_amount = (order_amount * settle_percent.into()) / current_order_bps.into();
@@ -275,40 +271,22 @@ pub mod Gateway {
 
             self.order.entry(order_id).write(order_data);
 
-            // Fee splitting (after state write, using saved fields)
-            if order_current_bps == 0 {
-                if order_sender_fee != 0 && order_protocol_fee != 0 {
-                    // FX transfer — split sender fee
-                    self
-                        ._handle_fx_transfer_fee_splitting(
-                            order_id, order_token, order_sender_fee_recipient, order_sender_fee,
-                        );
-                }
-            }
-
-            if order_sender_fee != 0 && order_protocol_fee == 0 {
-                // Local transfer — split sender fee
-                self
-                    ._handle_local_transfer_fee_splitting(
-                        order_id, liquidity_provider, order_sender_fee_recipient, settle_percent,
-                    );
-            }
-
-            if order_protocol_fee != 0 {
-                // FX transfer: use token-specific providerToAggregatorFx
-                let settings = self.gateway_setting_manager.get_token_fee_settings(order_token);
-                let mut aggregator_fee = (lp_amount * settings.provider_to_aggregator_fx.into()) / max_bps;
-                lp_amount -= aggregator_fee;
+            let settings = self.gateway_setting_manager.get_token_fee_settings(order_token);
+            if settings.provider_to_treasury > 0 {
+                let mut treasury_fee = (lp_amount * settings.provider_to_treasury.into()) / max_bps;
+                lp_amount -= treasury_fee;
 
                 if rebate_percent != 0 {
-                    let rebate_amount = (aggregator_fee * rebate_percent.into()) / max_bps;
-                    aggregator_fee -= rebate_amount;
+                    let rebate_amount = (treasury_fee * rebate_percent.into()) / max_bps;
+                    treasury_fee -= rebate_amount;
                     lp_amount += rebate_amount;
                 }
 
-                let treasury = self.gateway_setting_manager.get_treasury_address();
-                let erc20 = IERC20Dispatcher { contract_address: order_token };
-                erc20.transfer(treasury, aggregator_fee);
+                if treasury_fee > 0 {
+                    let treasury = self.gateway_setting_manager.get_treasury_address();
+                    let erc20 = IERC20Dispatcher { contract_address: order_token };
+                    erc20.transfer(treasury, treasury_fee);
+                }
             }
 
             let erc20 = IERC20Dispatcher { contract_address: order_token };
@@ -344,7 +322,6 @@ pub mod Gateway {
             assert(existing_order.sender.is_zero(), 'OrderAlreadyExists');
 
             let max_bps = self.gateway_setting_manager.get_max_bps();
-            assert(amount > max_bps, 'InvalidAmount');
 
             self._handler(token, amount, recipient, sender_fee_recipient, sender_fee);
 
@@ -353,22 +330,20 @@ pub mod Gateway {
             let erc20 = IERC20Dispatcher { contract_address: token };
             erc20.transfer_from(caller, this_contract, amount + sender_fee);
 
+            let settings = self.gateway_setting_manager.get_token_fee_settings(token);
+
+            let mut aggregator_fee = 0;
             let mut amount_to_settle = amount;
-            let mut aggregator_fee: u256 = 0;
-
-            if rate == 100 {
-                assert(sender_fee > 0, 'SenderFeeIsZero');
-            } else {
-                let settings = self.gateway_setting_manager.get_token_fee_settings(token);
-                assert(settings.provider_to_aggregator_fx > 0, 'TokenFeeSettingsNotConfigured');
-
-                aggregator_fee = (amount * settings.provider_to_aggregator_fx.into()) / max_bps;
-
+            if settings.provider_to_treasury > 0 {
+                aggregator_fee = (amount * settings.provider_to_treasury.into()) / max_bps;
                 if aggregator_fee > 0 {
-                    amount_to_settle -= aggregator_fee;
-                    let treasury = self.gateway_setting_manager.get_treasury_address();
-                    erc20.transfer(treasury, aggregator_fee);
+                    amount_to_settle = amount - aggregator_fee;
                 }
+            }
+
+            if aggregator_fee > 0 {
+                let treasury = self.gateway_setting_manager.get_treasury_address();
+                erc20.transfer(treasury, aggregator_fee);
             }
 
             let new_order = Order {
@@ -389,17 +364,10 @@ pub mod Gateway {
 
             // Handle fee splitting after order state is recorded
             if sender_fee != 0 {
-                if aggregator_fee == 0 {
-                    self
-                        ._handle_local_transfer_fee_splitting(
-                            order_id, caller, sender_fee_recipient, max_bps.try_into().unwrap(),
-                        );
-                } else {
-                    self
-                        ._handle_fx_transfer_fee_splitting(
-                            order_id, token, sender_fee_recipient, sender_fee,
-                        );
-                }
+                self
+                    ._handle_transfer_fee_splitting(
+                        order_id, token, sender_fee_recipient, sender_fee,
+                    );
             }
 
             self
@@ -459,6 +427,10 @@ pub mod Gateway {
         fn get_aggregator(self: @ContractState) -> ContractAddress {
             self.gateway_setting_manager.get_aggregator_address()
         }
+
+        fn get_token_fee_settings(self: @ContractState, token: ContractAddress) -> TokenFeeSettings {
+            self.gateway_setting_manager.get_token_fee_settings(token)
+        }
     }
 
     // ##################################################################
@@ -494,58 +466,8 @@ pub mod Gateway {
             assert(caller == aggregator, 'OnlyAggregator');
         }
 
-        /// Handles local transfer fee splitting between sender, provider, and aggregator.
-        fn _handle_local_transfer_fee_splitting(
-            ref self: ContractState,
-            order_id: felt252,
-            liquidity_provider: ContractAddress,
-            sender_fee_recipient: ContractAddress,
-            settle_percent: u64,
-        ) {
-            let order_data = self.order.entry(order_id).read();
-            let settings = self.gateway_setting_manager.get_token_fee_settings(order_data.token);
-            let max_bps = self.gateway_setting_manager.get_max_bps();
-            let sender_fee = order_data.sender_fee;
-            let token = order_data.token;
-
-            let provider_amount = (sender_fee * settings.sender_to_provider.into()) / max_bps;
-            let current_provider_amount = (provider_amount * settle_percent.into()) / max_bps;
-            let aggregator_amount = (current_provider_amount * settings.provider_to_aggregator.into())
-                / max_bps;
-            let sender_amount = sender_fee - provider_amount;
-
-            let erc20 = IERC20Dispatcher { contract_address: token };
-            let treasury = self.gateway_setting_manager.get_treasury_address();
-
-            if sender_amount != 0 && order_data.current_bps == 0 {
-                erc20.transfer(sender_fee_recipient, sender_amount);
-            }
-
-            if aggregator_amount != 0 {
-                erc20.transfer(treasury, aggregator_amount);
-            }
-
-            let lp_fee_amount = current_provider_amount - aggregator_amount;
-            if lp_fee_amount != 0 {
-                erc20.transfer(liquidity_provider, lp_fee_amount);
-            }
-
-            self
-                .emit(
-                    SenderFeeTransferred {
-                        order_id, sender: sender_fee_recipient, amount: sender_amount,
-                    },
-                );
-            self
-                .emit(
-                    LocalTransferFeeSplit {
-                        order_id, sender_amount, provider_amount: lp_fee_amount, aggregator_amount,
-                    },
-                );
-        }
-
-        /// Handles FX transfer fee splitting between sender and aggregator.
-        fn _handle_fx_transfer_fee_splitting(
+        /// Handles sender fee splitting between recipient and treasury.
+        fn _handle_transfer_fee_splitting(
             ref self: ContractState,
             order_id: felt252,
             token: ContractAddress,
@@ -556,7 +478,7 @@ pub mod Gateway {
             let max_bps = self.gateway_setting_manager.get_max_bps();
             let treasury = self.gateway_setting_manager.get_treasury_address();
 
-            let sender_amount = (sender_fee * (max_bps - settings.sender_to_aggregator.into())) / max_bps;
+            let sender_amount = (sender_fee * (max_bps - settings.sender_to_treasury.into())) / max_bps;
             let aggregator_amount = sender_fee - sender_amount;
 
             let erc20 = IERC20Dispatcher { contract_address: token };
@@ -575,7 +497,7 @@ pub mod Gateway {
                         order_id, sender: sender_fee_recipient, amount: sender_amount,
                     },
                 );
-            self.emit(FxTransferFeeSplit { order_id, sender_amount, aggregator_amount });
+            self.emit(TransferFeeSplit { order_id, sender_amount, aggregator_amount });
         }
     }
 }

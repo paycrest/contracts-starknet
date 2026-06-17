@@ -861,7 +861,7 @@ fn test_refund_order_with_fee() {
     let (gateway_address, gateway_dispatcher, _, token_address, token_dispatcher) =
         setup_complete();
 
-    // Use FX rate (200) so protocol_fee > 0, allowing refund with fee
+    // Use non-100 rate metadata; protocol fee is charged regardless of rate.
     let total_amount = DEFAULT_AMOUNT + DEFAULT_FEE;
     store(
         token_address,
@@ -878,7 +878,7 @@ fn test_refund_order_with_fee() {
         .create_order(
             token_address,
             DEFAULT_AMOUNT,
-            200, // FX rate — generates a protocol fee
+            200, // rate metadata
             SENDER_FEE_RECIPIENT_ADDRESS(),
             DEFAULT_FEE,
             REFUND_ADDRESS(),
@@ -1249,7 +1249,7 @@ fn test_set_token_fee_settings() {
 
     // Set new token fee settings
     start_cheat_caller_address(gateway_address, OWNER_ADDRESS());
-    setting_manager.set_token_fee_settings(token_address, 90_000, 15_000, 25_000, 1000);
+    setting_manager.set_token_fee_settings(token_address, 25_000, 1000);
     stop_cheat_caller_address(gateway_address);
 }
 
@@ -1260,19 +1260,19 @@ fn test_set_token_fee_settings_unsupported_token() {
     let unsupported_token: ContractAddress = 'unsupported'.try_into().unwrap();
 
     start_cheat_caller_address(gateway_address, OWNER_ADDRESS());
-    setting_manager.set_token_fee_settings(unsupported_token, 90_000, 15_000, 25_000, 1000);
+    setting_manager.set_token_fee_settings(unsupported_token, 25_000, 1000);
     stop_cheat_caller_address(gateway_address);
 }
 
 #[test]
-#[should_panic(expected: ('Invalid sender_to_provider',))]
+#[should_panic(expected: ('Invalid sender_to_treasury',))]
 fn test_set_token_fee_settings_invalid_values() {
     let (gateway_address, _, setting_manager, token_address, _) = setup_complete();
 
     start_cheat_caller_address(gateway_address, OWNER_ADDRESS());
     setting_manager
         .set_token_fee_settings(token_address, 200_000, // Exceeds MAX_BPS
-        15_000, 25_000, 1000);
+        1000);
     stop_cheat_caller_address(gateway_address);
 }
 
@@ -1296,7 +1296,7 @@ fn test_settle_with_rebate() {
     token_dispatcher.approve(gateway_address, total_amount);
     stop_cheat_caller_address(token_address);
 
-    // Create FX order (rate != 100)
+    // Create order with non-100 rate metadata.
     start_cheat_caller_address(gateway_address, SENDER_ADDRESS());
     let order_id = gateway_dispatcher
         .create_order(
@@ -1369,12 +1369,12 @@ fn test_settle_with_invalid_rebate() {
 //                    SETTLE IN TESTS
 // ##################################################################
 #[test]
-fn test_settle_in_local_success() {
+fn test_settle_in_rate_100_success() {
     let (gateway_address, gateway_dispatcher, _, token_address, token_dispatcher) =
         setup_complete();
 
     let lp = LIQUIDITY_PROVIDER_ADDRESS();
-    let order_id: felt252 = 'settle_in_local_1';
+    let order_id: felt252 = 'settle_in_rate_100_1';
     let total_amount = DEFAULT_AMOUNT + DEFAULT_FEE;
 
     // Provision LP with tokens
@@ -1389,7 +1389,7 @@ fn test_settle_in_local_success() {
     token_dispatcher.approve(gateway_address, total_amount);
     stop_cheat_caller_address(token_address);
 
-    // Execute local settle_in (rate=100)
+    // Execute settle_in with rate metadata 100.
     start_cheat_caller_address(gateway_address, lp);
     let result = gateway_dispatcher
         .settle_in(
@@ -1410,16 +1410,16 @@ fn test_settle_in_local_success() {
     assert(order.sender == RECIPIENT_ADDRESS(), 'Wrong sender (recipient)');
     assert(order.token == token_address, 'Wrong token');
     assert(order.is_fulfilled, 'Should be fulfilled');
-    assert(order.protocol_fee == 0, 'Local should have no proto fee');
+    assert(order.protocol_fee > 0, 'Rate 100 should have proto fee');
 }
 
 #[test]
-fn test_settle_in_fx_success() {
+fn test_settle_in_non_100_rate_success() {
     let (gateway_address, gateway_dispatcher, _, token_address, token_dispatcher) =
         setup_complete();
 
     let lp = LIQUIDITY_PROVIDER_ADDRESS();
-    let order_id: felt252 = 'settle_in_fx_1';
+    let order_id: felt252 = 'settle_in_rate_200_1';
     let total_amount = DEFAULT_AMOUNT + DEFAULT_FEE;
 
     // Provision LP with tokens
@@ -1434,7 +1434,7 @@ fn test_settle_in_fx_success() {
     token_dispatcher.approve(gateway_address, total_amount);
     stop_cheat_caller_address(token_address);
 
-    // Execute FX settle_in (rate=200)
+    // Execute settle_in with non-100 rate metadata.
     start_cheat_caller_address(gateway_address, lp);
     let result = gateway_dispatcher
         .settle_in(
@@ -1448,13 +1448,13 @@ fn test_settle_in_fx_success() {
         );
     stop_cheat_caller_address(gateway_address);
 
-    assert(result, 'settle_in FX should succeed');
+    assert(result, 'settle_in should succeed');
 
     // Verify order state
     let order = gateway_dispatcher.get_order_info(order_id);
     assert(order.sender == RECIPIENT_ADDRESS(), 'Wrong sender (recipient)');
     assert(order.is_fulfilled, 'Should be fulfilled');
-    assert(order.protocol_fee > 0, 'FX should have proto fee');
+    assert(order.protocol_fee > 0, 'Has proto fee');
 }
 
 #[test]
@@ -1507,19 +1507,19 @@ fn test_settle_in_duplicate_order() {
 }
 
 #[test]
-#[should_panic(expected: ('InvalidAmount',))]
-fn test_settle_in_invalid_amount() {
+#[should_panic(expected: ('AmountIsZero',))]
+fn test_settle_in_zero_amount() {
     let (gateway_address, gateway_dispatcher, _, token_address, _) = setup_complete();
 
     let lp = LIQUIDITY_PROVIDER_ADDRESS();
-    let low_amount: u256 = MAX_BPS; // amount must be > MAX_BPS
+    let zero_amount: u256 = 0;
 
     start_cheat_caller_address(gateway_address, lp);
     gateway_dispatcher
         .settle_in(
             'low_amt',
             token_address,
-            low_amount,
+            zero_amount,
             SENDER_FEE_RECIPIENT_ADDRESS(),
             DEFAULT_FEE,
             RECIPIENT_ADDRESS(),

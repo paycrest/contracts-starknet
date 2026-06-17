@@ -12,7 +12,7 @@ openzeppelin_upgrades = { git = "https://github.com/OpenZeppelin/cairo-contracts
 openzeppelin_introspection = { git = "https://github.com/OpenZeppelin/cairo-contracts.git", tag = "v0.20.0" }
 
 [dev-dependencies]
-snforge_std = "0.51.1"
+snforge_std = "0.59.0"
 assert_macros = "2.13.1"
 
 [[target.starknet-contract]]

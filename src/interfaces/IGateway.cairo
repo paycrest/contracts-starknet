@@ -1,3 +1,4 @@
+use paycrest::contracts::GatewaySettingManager::TokenFeeSettings;
 use starknet::ContractAddress;
 
 // ##################################################################
@@ -54,19 +55,9 @@ pub struct OrderRefunded {
     pub order_id: felt252,
 }
 
-/// Emitted when a local transfer fee is split.
+/// Emitted when sender fee is split between recipient and treasury.
 #[derive(Drop, starknet::Event)]
-pub struct LocalTransferFeeSplit {
-    #[key]
-    pub order_id: felt252,
-    pub sender_amount: u256,
-    pub provider_amount: u256,
-    pub aggregator_amount: u256,
-}
-
-/// Emitted when an FX transfer fee is split.
-#[derive(Drop, starknet::Event)]
-pub struct FxTransferFeeSplit {
+pub struct TransferFeeSplit {
     #[key]
     pub order_id: felt252,
     pub sender_amount: u256,
@@ -155,4 +146,7 @@ pub trait IGateway<TContractState> {
 
     /// Gets the address of the aggregator.
     fn get_aggregator(self: @TContractState) -> ContractAddress;
+
+    /// Gets token-specific fee settings (same semantics as EVM Gateway.getTokenFeeSettings).
+    fn get_token_fee_settings(self: @TContractState, token: ContractAddress) -> TokenFeeSettings;
 }
