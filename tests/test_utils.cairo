@@ -130,12 +130,7 @@ pub fn setup_token_fee_settings(
     token: ContractAddress,
 ) {
     start_cheat_caller_address(gateway_address, OWNER_ADDRESS());
-    setting_manager
-        .set_token_fee_settings(
-            token,
-            SENDER_TO_TREASURY,
-            PROVIDER_TO_TREASURY,
-        );
+    setting_manager.set_token_fee_settings(token, SENDER_TO_TREASURY, PROVIDER_TO_TREASURY);
     stop_cheat_caller_address(gateway_address);
 }
 

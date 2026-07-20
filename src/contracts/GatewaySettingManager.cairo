@@ -125,14 +125,7 @@ pub mod GatewaySettingManagerComponent {
             };
             self.token_fee_settings.entry(token).write(settings);
 
-            self
-                .emit(
-                    TokenFeeSettingsUpdated {
-                        token,
-                        sender_to_treasury,
-                        provider_to_treasury,
-                    },
-                );
+            self.emit(TokenFeeSettingsUpdated { token, sender_to_treasury, provider_to_treasury });
         }
 
         /// Updates a protocol address.

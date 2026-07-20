@@ -166,7 +166,7 @@ export async function updateConfigFile(
 
     const gatewayLine = `gatewayContract: "${contractAddress}"`;
     const existingGatewayRegex = new RegExp(
-      `("${network}":[\\s\\S]*?)gatewayContract:\\s*"0x[0-9a-fA-F]+"`,
+      `("${network}":\\s*{(?:(?!\\n  },)[\\s\\S])*?)gatewayContract:\\s*"0x[0-9a-fA-F]+"`,
       "m"
     );
 

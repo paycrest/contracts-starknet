@@ -276,7 +276,7 @@ pub mod Gateway {
                 let mut treasury_fee = (lp_amount * settings.provider_to_treasury.into()) / max_bps;
                 lp_amount -= treasury_fee;
 
-                if rebate_percent != 0 {
+                if rebate_percent > 0 {
                     let rebate_amount = (treasury_fee * rebate_percent.into()) / max_bps;
                     treasury_fee -= rebate_amount;
                     lp_amount += rebate_amount;
@@ -467,6 +467,7 @@ pub mod Gateway {
         }
 
         /// Handles sender fee splitting between recipient and treasury.
+        /// Matches EVM: treasury cut first, remainder to sender fee recipient.
         fn _handle_transfer_fee_splitting(
             ref self: ContractState,
             order_id: felt252,
@@ -478,8 +479,8 @@ pub mod Gateway {
             let max_bps = self.gateway_setting_manager.get_max_bps();
             let treasury = self.gateway_setting_manager.get_treasury_address();
 
-            let sender_amount = (sender_fee * (max_bps - settings.sender_to_treasury.into())) / max_bps;
-            let aggregator_amount = sender_fee - sender_amount;
+            let treasury_amount = (sender_fee * settings.sender_to_treasury.into()) / max_bps;
+            let sender_amount = sender_fee - treasury_amount;
 
             let erc20 = IERC20Dispatcher { contract_address: token };
 
@@ -487,8 +488,8 @@ pub mod Gateway {
                 erc20.transfer(sender_fee_recipient, sender_amount);
             }
 
-            if aggregator_amount > 0 {
-                erc20.transfer(treasury, aggregator_amount);
+            if treasury_amount > 0 {
+                erc20.transfer(treasury, treasury_amount);
             }
 
             self
@@ -497,7 +498,7 @@ pub mod Gateway {
                         order_id, sender: sender_fee_recipient, amount: sender_amount,
                     },
                 );
-            self.emit(TransferFeeSplit { order_id, sender_amount, aggregator_amount });
+            self.emit(TransferFeeSplit { order_id, sender_amount, aggregator_amount: treasury_amount });
         }
     }
 }

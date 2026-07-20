@@ -8,7 +8,7 @@ use snforge_std::{
 use starknet::ContractAddress;
 use crate::test_utils::{
     AGGREGATOR_ADDRESS, DEFAULT_AMOUNT, DEFAULT_FEE, LIQUIDITY_PROVIDER_ADDRESS, MAX_BPS,
-    OWNER_ADDRESS, RECIPIENT_ADDRESS, REFUND_ADDRESS, SENDER_ADDRESS,
+    OWNER_ADDRESS, PROVIDER_TO_TREASURY, RECIPIENT_ADDRESS, REFUND_ADDRESS, SENDER_ADDRESS,
     SENDER_FEE_RECIPIENT_ADDRESS, TREASURY_ADDRESS, setup_complete, setup_erc20, setup_gateway,
     setup_gateway_with_config, setup_token_support,
 };
@@ -562,6 +562,69 @@ fn test_settle_order_full() {
     let order = gateway_dispatcher.get_order_info(order_id);
     assert(order.is_fulfilled, 'Order should be fulfilled');
     assert(order.current_bps == 0, 'Current BPS should be 0');
+}
+
+#[test]
+fn test_settle_out_uses_live_provider_to_treasury_after_settings_change() {
+    let (gateway_address, gateway_dispatcher, setting_manager, token_address, token_dispatcher) =
+        setup_complete();
+
+    store(
+        token_address,
+        map_entry_address(selector!("ERC20_balances"), array![SENDER_ADDRESS().into()].span()),
+        array![DEFAULT_AMOUNT.low.into(), DEFAULT_AMOUNT.high.into()].span(),
+    );
+
+    start_cheat_caller_address(token_address, SENDER_ADDRESS());
+    token_dispatcher.approve(gateway_address, DEFAULT_AMOUNT);
+    stop_cheat_caller_address(token_address);
+
+    start_cheat_caller_address(gateway_address, SENDER_ADDRESS());
+    let order_id = gateway_dispatcher
+        .create_order(
+            token_address,
+            DEFAULT_AMOUNT,
+            100,
+            SENDER_FEE_RECIPIENT_ADDRESS(),
+            0,
+            REFUND_ADDRESS(),
+            "test",
+        );
+    stop_cheat_caller_address(gateway_address);
+
+    let original_protocol_fee = (DEFAULT_AMOUNT * PROVIDER_TO_TREASURY.into()) / MAX_BPS;
+    let updated_provider_to_treasury: u64 = 10_000;
+    let live_treasury_fee = (DEFAULT_AMOUNT * updated_provider_to_treasury.into()) / MAX_BPS;
+
+    start_cheat_caller_address(gateway_address, OWNER_ADDRESS());
+    setting_manager.set_token_fee_settings(token_address, 0, updated_provider_to_treasury);
+    stop_cheat_caller_address(gateway_address);
+
+    let initial_treasury_balance = token_dispatcher.balance_of(TREASURY_ADDRESS());
+    let initial_lp_balance = token_dispatcher.balance_of(LIQUIDITY_PROVIDER_ADDRESS());
+
+    start_cheat_caller_address(gateway_address, AGGREGATOR_ADDRESS());
+    gateway_dispatcher
+        .settle_out(
+            'split_1', order_id, LIQUIDITY_PROVIDER_ADDRESS(), MAX_BPS.try_into().unwrap(), 0,
+        );
+    stop_cheat_caller_address(gateway_address);
+
+    let final_treasury_balance = token_dispatcher.balance_of(TREASURY_ADDRESS());
+    let final_lp_balance = token_dispatcher.balance_of(LIQUIDITY_PROVIDER_ADDRESS());
+    let order = gateway_dispatcher.get_order_info(order_id);
+
+    // EVM parity: settle uses current provider_to_treasury, not create-time protocol_fee.
+    assert(
+        final_treasury_balance - initial_treasury_balance == live_treasury_fee,
+        'Live fee used',
+    );
+    assert(
+        final_lp_balance - initial_lp_balance == DEFAULT_AMOUNT - live_treasury_fee,
+        'LP amount',
+    );
+    // protocol_fee is unchanged on settle (refund fee cap).
+    assert(order.protocol_fee == original_protocol_fee, 'Protocol fee preserved');
 }
 
 #[test]
