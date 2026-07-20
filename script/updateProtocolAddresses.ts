@@ -40,7 +40,7 @@ async function updateProtocolAddresses() {
       treasury,
       process.env.TREASURY_ADDRESS!
     );
-    
+
     console.log(`   Transaction hash: ${treasuryTx.transaction_hash}`);
     console.log(`   Explorer: ${getExplorerUrl(network, treasuryTx.transaction_hash)}`);
     await waitForTransaction(provider, treasuryTx.transaction_hash);
@@ -51,13 +51,13 @@ async function updateProtocolAddresses() {
       aggregator,
       process.env.AGGREGATOR_ADDRESS!
     );
-    
+
     console.log(`   Transaction hash: ${aggregatorTx.transaction_hash}`);
     console.log(`   Explorer: ${getExplorerUrl(network, aggregatorTx.transaction_hash)}`);
     await waitForTransaction(provider, aggregatorTx.transaction_hash);
     console.log(` Aggregator address updated to: ${process.env.AGGREGATOR_ADDRESS}\n`);
 
-    console.log(" All protocol addresses updated successfully!");
+    console.log(" Protocol addresses updated successfully!");
 
   } catch (error) {
     console.error("\n Failed to update protocol addresses:", error);

@@ -1,6 +1,6 @@
 import readline from "readline";
 import dotenv from "dotenv";
-import { Account, Contract, RpcProvider, shortString, cairo } from "starknet";
+import { Account, Contract, RpcProvider, shortString, ec } from "starknet";
 import { getNetworkConfig } from "./config";
 import { promises as fs } from "fs";
 import * as path from "path";
@@ -22,6 +22,17 @@ export const assertEnvironment = () => {
   }
   if (!process.env.AGGREGATOR_ADDRESS) {
     console.error(" Please set AGGREGATOR_ADDRESS in a .env file");
+    process.exit(1);
+  }
+};
+
+export const assertDeployerEnvironment = () => {
+  if (!process.env.DEPLOYER_PRIVATE_KEY) {
+    console.error(" Please set DEPLOYER_PRIVATE_KEY in a .env file");
+    process.exit(1);
+  }
+  if (!process.env.DEPLOYER_ADDRESS) {
+    console.error(" Please set DEPLOYER_ADDRESS in a .env file");
     process.exit(1);
   }
 };
@@ -62,7 +73,7 @@ export function getProvider(network: string): RpcProvider {
  * Get deployer account
  */
 export function getDeployerAccount(network: string): Account {
-  assertEnvironment();
+  assertDeployerEnvironment();
   
   const provider = getProvider(network);
   const deployerAddress = process.env.DEPLOYER_ADDRESS!;
@@ -71,6 +82,22 @@ export function getDeployerAccount(network: string): Account {
   return new Account({
     provider, address: deployerAddress, signer: deployerPrivateKey
   });
+}
+
+/**
+ * Get deployer identity details for logs and confirmation prompts.
+ */
+export function getDeployerIdentity() {
+  assertDeployerEnvironment();
+
+  const configuredAddress = process.env.DEPLOYER_ADDRESS!;
+  const privateKey = process.env.DEPLOYER_PRIVATE_KEY!;
+  const publicKey = ec.starkCurve.getStarkKey(privateKey);
+
+  return {
+    configuredAddress,
+    publicKey,
+  };
 }
 
 /**
@@ -137,25 +164,22 @@ export async function updateConfigFile(
     const configFilePath = path.join(__dirname, "config.ts");
     let configContent = await fs.readFile(configFilePath, "utf-8");
 
-    // Create a regex to find the network section and update gatewayContract
-    const networkRegex = new RegExp(
-      `("${network}":\\s*{[\\s\\S]*?)(\\/\\/\\s*gatewayContract:\\s*"0x\\.+"|gatewayContract\\?:\\s*string)([\\s\\S]*?})`,
-      "g"
+    const gatewayLine = `gatewayContract: "${contractAddress}"`;
+    const existingGatewayRegex = new RegExp(
+      `("${network}":\\s*{(?:(?!\\n  },)[\\s\\S])*?)gatewayContract:\\s*"0x[0-9a-fA-F]+"`,
+      "m"
     );
 
-    if (networkRegex.test(configContent)) {
-      configContent = configContent.replace(
-        networkRegex,
-        `$1gatewayContract: "${contractAddress}"$3`
-      );
+    if (existingGatewayRegex.test(configContent)) {
+      configContent = configContent.replace(existingGatewayRegex, `$1${gatewayLine}`);
     } else {
       const insertRegex = new RegExp(
-        `("${network}":\\s*{[\\s\\S]*?)(\\s*}\,?)`,
-        "g"
+        `("${network}":\\s*{[\\s\\S]*?supportedTokens:\\s*{[\\s\\S]*?}\\s*,)\\s*(\\n\\s*},)`,
+        "m"
       );
       configContent = configContent.replace(
         insertRegex,
-        `$1    gatewayContract: "${contractAddress}",\n  $2`
+        `$1\n    ${gatewayLine},$2`
       );
     }
 
@@ -179,6 +203,62 @@ export function toShortString(str: string): string {
  */
 export function fromShortString(felt: string): string {
   return shortString.decodeShortString(felt);
+}
+
+const STRK_TOKEN_ADDRESS: Record<string, string> = {
+  SN_MAIN: "0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d",
+  SN_SEPOLIA: "0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d",
+};
+
+const ERC20_BALANCE_OF_ABI = [
+  {
+    type: "function",
+    name: "balanceOf",
+    inputs: [
+      {
+        name: "account",
+        type: "core::starknet::contract_address::ContractAddress",
+      },
+    ],
+    outputs: [{ type: "core::integer::u256" }],
+    state_mutability: "view",
+  },
+];
+
+function normalizeU256Balance(value: unknown): bigint {
+  if (typeof value === "bigint") return value;
+  if (typeof value === "string") return BigInt(value);
+  if (typeof value === "number") return BigInt(value);
+  if (value && typeof value === "object") {
+    const v = value as Record<string, unknown>;
+    if ("low" in v && "high" in v) {
+      const low = BigInt(String(v.low));
+      const high = BigInt(String(v.high));
+      return low + (high << 128n);
+    }
+  }
+  throw new Error("Unsupported u256 shape from balanceOf");
+}
+
+/**
+ * STRK (fee token) balance of an address in the token's smallest unit (FRI / wei).
+ */
+export async function getStrkBalanceWei(
+  network: string,
+  holderAddress: string
+): Promise<bigint> {
+  const tokenAddr = STRK_TOKEN_ADDRESS[network];
+  if (!tokenAddr) {
+    throw new Error(`STRK token address not configured for network ${network}`);
+  }
+  const provider = getProvider(network);
+  const token = new Contract({
+    abi: ERC20_BALANCE_OF_ABI,
+    address: tokenAddr,
+    providerOrAccount: provider,
+  });
+  const raw = await token.balanceOf(holderAddress);
+  return normalizeU256Balance(raw);
 }
 
 /**

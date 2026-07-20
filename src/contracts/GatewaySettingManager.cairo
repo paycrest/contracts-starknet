@@ -4,8 +4,8 @@ use starknet::ContractAddress;
 pub struct TokenFeeSettings {
     pub sender_to_provider: u64,
     pub provider_to_aggregator: u64,
-    pub sender_to_aggregator: u64,
-    pub provider_to_aggregator_fx: u64,
+    pub sender_to_treasury: u64,
+    pub provider_to_treasury: u64,
 }
 
 /// Interface for the GatewaySettingManager component.
@@ -18,10 +18,8 @@ pub trait IGatewaySettingManager<TContractState> {
     fn set_token_fee_settings(
         ref self: TContractState,
         token: ContractAddress,
-        sender_to_provider: u64,
-        provider_to_aggregator: u64,
-        sender_to_aggregator: u64,
-        provider_to_aggregator_fx: u64,
+        sender_to_treasury: u64,
+        provider_to_treasury: u64,
     );
 }
 
@@ -74,10 +72,8 @@ pub mod GatewaySettingManagerComponent {
     pub struct TokenFeeSettingsUpdated {
         #[key]
         pub token: ContractAddress,
-        pub sender_to_provider: u64,
-        pub provider_to_aggregator: u64,
-        pub sender_to_aggregator: u64,
-        pub provider_to_aggregator_fx: u64,
+        pub sender_to_treasury: u64,
+        pub provider_to_treasury: u64,
     }
 
     // ##################################################################
@@ -111,38 +107,25 @@ pub mod GatewaySettingManagerComponent {
         fn set_token_fee_settings(
             ref self: ComponentState<TContractState>,
             token: ContractAddress,
-            sender_to_provider: u64,
-            provider_to_aggregator: u64,
-            sender_to_aggregator: u64,
-            provider_to_aggregator_fx: u64,
+            sender_to_treasury: u64,
+            provider_to_treasury: u64,
         ) {
             let is_supported = self.is_token_supported.entry(token).read();
             assert(is_supported == 1, 'Gateway: token not supported');
 
             let max: u64 = self.max_bps.read().try_into().unwrap();
-            assert(sender_to_provider <= max, 'Invalid sender_to_provider');
-            assert(provider_to_aggregator <= max, 'Invalid provider_to_aggregator');
-            assert(sender_to_aggregator <= max, 'Invalid sender_to_aggregator');
-            assert(provider_to_aggregator_fx <= max, 'Invalid provider_to_agg_fx');
+            assert(sender_to_treasury <= max, 'Invalid sender_to_treasury');
+            assert(provider_to_treasury <= max, 'Invalid provider_to_treasury');
 
             let settings = TokenFeeSettings {
-                sender_to_provider,
-                provider_to_aggregator,
-                sender_to_aggregator,
-                provider_to_aggregator_fx,
+                sender_to_provider: 0,
+                provider_to_aggregator: 0,
+                sender_to_treasury,
+                provider_to_treasury,
             };
             self.token_fee_settings.entry(token).write(settings);
 
-            self
-                .emit(
-                    TokenFeeSettingsUpdated {
-                        token,
-                        sender_to_provider,
-                        provider_to_aggregator,
-                        sender_to_aggregator,
-                        provider_to_aggregator_fx,
-                    },
-                );
+            self.emit(TokenFeeSettingsUpdated { token, sender_to_treasury, provider_to_treasury });
         }
 
         /// Updates a protocol address.

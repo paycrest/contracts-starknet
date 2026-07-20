@@ -50,7 +50,7 @@ async function setSupportedTokens() {
         const tx = await gatewayContract.setting_manager_bool(
           tokenIdentifier,
           tokenConfig.address,
-          1 // status = 1 means supported
+          1 // 1 = supported (required for set_token_fee_settings)
         );
 
         console.log(`   Transaction hash: ${tx.transaction_hash}`);

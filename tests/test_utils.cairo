@@ -20,10 +20,8 @@ pub const DEFAULT_FEE: u256 = 10_000_000_000_000_000; // 0.01 ETH
 pub const MAX_BPS: u256 = 100_000;
 
 // Token fee settings
-pub const SENDER_TO_PROVIDER: u64 = 50_000; // 50%
-pub const PROVIDER_TO_AGGREGATOR: u64 = 10_000; // 10%
-pub const SENDER_TO_AGGREGATOR: u64 = 20_000; // 20%
-pub const PROVIDER_TO_AGGREGATOR_FX: u64 = 500; // 0.5%
+pub const SENDER_TO_TREASURY: u64 = 20_000; // 20%
+pub const PROVIDER_TO_TREASURY: u64 = 500; // 0.5%
 
 // ##################################################################
 //                        ADDRESSES
@@ -132,14 +130,7 @@ pub fn setup_token_fee_settings(
     token: ContractAddress,
 ) {
     start_cheat_caller_address(gateway_address, OWNER_ADDRESS());
-    setting_manager
-        .set_token_fee_settings(
-            token,
-            SENDER_TO_PROVIDER,
-            PROVIDER_TO_AGGREGATOR,
-            SENDER_TO_AGGREGATOR,
-            PROVIDER_TO_AGGREGATOR_FX,
-        );
+    setting_manager.set_token_fee_settings(token, SENDER_TO_TREASURY, PROVIDER_TO_TREASURY);
     stop_cheat_caller_address(gateway_address);
 }
 

@@ -25,10 +25,8 @@ async function setTokenFeeSettings() {
   const tokenList = Object.entries(networkConfig.supportedTokens).map(([name, token]) => ({
     name,
     address: formatAddress(token.address),
-    "Local (Sender→Provider)": `${token.local.senderToProvider / 1000}%`,
-    "Local (Provider→Aggregator)": `${token.local.providerToAggregator / 1000}%`,
-    "FX (Sender→Aggregator)": `${token.fx.senderToAggregator / 1000}%`,
-    "FX (Provider→Aggregator)": `${token.fx.providerToAggregator / 1000}%`,
+    "Sender→Treasury": `${token.senderToTreasury / 1000}%`,
+    "Provider→Treasury": `${token.providerToTreasury / 1000}%`,
   }));
 
   await confirmContinue({
@@ -47,19 +45,14 @@ async function setTokenFeeSettings() {
     for (const [tokenName, tokenConfig] of Object.entries(networkConfig.supportedTokens)) {
       try {
         console.log(` Setting fee settings for ${tokenName} (${formatAddress(tokenConfig.address)})...`);
-        console.log(`   Local Transfer:`);
-        console.log(`     - Sender→Provider: ${tokenConfig.local.senderToProvider / 1000}% (${tokenConfig.local.senderToProvider} BPS)`);
-        console.log(`     - Provider→Aggregator: ${tokenConfig.local.providerToAggregator / 1000}% (${tokenConfig.local.providerToAggregator} BPS)`);
-        console.log(`   FX Transfer:`);
-        console.log(`     - Sender→Aggregator: ${tokenConfig.fx.senderToAggregator / 1000}% (${tokenConfig.fx.senderToAggregator} BPS)`);
-        console.log(`     - Provider→Aggregator: ${tokenConfig.fx.providerToAggregator / 1000}% (${tokenConfig.fx.providerToAggregator} BPS)`);
+        console.log(`   Treasury Fees:`);
+        console.log(`     - Sender→Treasury: ${tokenConfig.senderToTreasury / 1000}% (${tokenConfig.senderToTreasury} BPS)`);
+        console.log(`     - Provider→Treasury: ${tokenConfig.providerToTreasury / 1000}% (${tokenConfig.providerToTreasury} BPS)`);
 
         const tx = await gatewayContract.set_token_fee_settings(
           tokenConfig.address,
-          tokenConfig.local.senderToProvider,
-          tokenConfig.local.providerToAggregator,
-          tokenConfig.fx.senderToAggregator,
-          tokenConfig.fx.providerToAggregator
+          tokenConfig.senderToTreasury,
+          tokenConfig.providerToTreasury
         );
 
         console.log(`   Transaction hash: ${tx.transaction_hash}`);
