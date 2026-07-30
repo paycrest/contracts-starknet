@@ -1,16 +1,17 @@
 use openzeppelin_token::erc20::interface::ERC20ABIDispatcherTrait;
+use paycrest::contracts::Gateway::Gateway;
 use paycrest::contracts::GatewaySettingManager::IGatewaySettingManagerDispatcherTrait;
-use paycrest::interfaces::IGateway::IGatewayDispatcherTrait;
+use paycrest::interfaces::IGateway::{IGatewayDispatcherTrait, SettleIn};
 use snforge_std::{
-    DeclareResultTrait, declare, map_entry_address, start_cheat_caller_address,
-    stop_cheat_caller_address, store,
+    DeclareResultTrait, EventSpyAssertionsTrait, declare, map_entry_address,
+    spy_events, start_cheat_caller_address, stop_cheat_caller_address, store,
 };
 use starknet::ContractAddress;
 use crate::test_utils::{
     AGGREGATOR_ADDRESS, DEFAULT_AMOUNT, DEFAULT_FEE, LIQUIDITY_PROVIDER_ADDRESS, MAX_BPS,
     OWNER_ADDRESS, PROVIDER_TO_TREASURY, RECIPIENT_ADDRESS, REFUND_ADDRESS, SENDER_ADDRESS,
-    SENDER_FEE_RECIPIENT_ADDRESS, TREASURY_ADDRESS, setup_complete, setup_erc20, setup_gateway,
-    setup_gateway_with_config, setup_token_support,
+    SENDER_FEE_RECIPIENT_ADDRESS, SENDER_TO_TREASURY, TREASURY_ADDRESS, setup_complete, setup_erc20,
+    setup_gateway, setup_gateway_with_config, setup_token_support,
 };
 
 #[starknet::interface]
@@ -1463,6 +1464,7 @@ fn test_settle_in_rate_100_success() {
             DEFAULT_FEE,
             RECIPIENT_ADDRESS(),
             100,
+            0,
         );
     stop_cheat_caller_address(gateway_address);
 
@@ -1508,6 +1510,7 @@ fn test_settle_in_non_100_rate_success() {
             DEFAULT_FEE,
             RECIPIENT_ADDRESS(),
             200,
+            0,
         );
     stop_cheat_caller_address(gateway_address);
 
@@ -1551,6 +1554,7 @@ fn test_settle_in_duplicate_order() {
             DEFAULT_FEE,
             RECIPIENT_ADDRESS(),
             100,
+            0,
         );
     stop_cheat_caller_address(gateway_address);
 
@@ -1565,6 +1569,7 @@ fn test_settle_in_duplicate_order() {
             DEFAULT_FEE,
             RECIPIENT_ADDRESS(),
             100,
+            0,
         );
     stop_cheat_caller_address(gateway_address);
 }
@@ -1587,6 +1592,7 @@ fn test_settle_in_zero_amount() {
             DEFAULT_FEE,
             RECIPIENT_ADDRESS(),
             100,
+            0,
         );
     stop_cheat_caller_address(gateway_address);
 }
@@ -1611,6 +1617,7 @@ fn test_settle_in_when_paused() {
             DEFAULT_FEE,
             RECIPIENT_ADDRESS(),
             100,
+            0,
         );
     stop_cheat_caller_address(gateway_address);
 }
@@ -1646,8 +1653,239 @@ fn test_settle_in_anyone_can_call() {
             DEFAULT_FEE,
             RECIPIENT_ADDRESS(),
             100,
+            0,
         );
     stop_cheat_caller_address(gateway_address);
 
     assert(result, 'Anyone should be able to call');
+}
+
+#[test]
+fn test_settle_in_rebates_protocol_fee_to_caller() {
+    let (gateway_address, gateway_dispatcher, _, token_address, token_dispatcher) =
+        setup_complete();
+
+    let lp = LIQUIDITY_PROVIDER_ADDRESS();
+    let order_id: felt252 = 'settle_in_rebate_50';
+    let rebate_percent: u64 = 50_000;
+    let gross_protocol_fee = (DEFAULT_AMOUNT * PROVIDER_TO_TREASURY.into()) / MAX_BPS;
+    assert(gross_protocol_fee > 0, 'precondition: proto fee > 0');
+    let rebate_amount = (gross_protocol_fee * rebate_percent.into()) / MAX_BPS;
+    let net_treasury_fee = gross_protocol_fee - rebate_amount;
+    let sender_fee_treasury_share = (DEFAULT_FEE * SENDER_TO_TREASURY.into()) / MAX_BPS;
+    // LP needs principal + sender fee; rebate is returned after deposit.
+    let total_amount = DEFAULT_AMOUNT + DEFAULT_FEE;
+
+    store(
+        token_address,
+        map_entry_address(selector!("ERC20_balances"), array![lp.into()].span()),
+        array![total_amount.low.into(), total_amount.high.into()].span(),
+    );
+
+    start_cheat_caller_address(token_address, lp);
+    token_dispatcher.approve(gateway_address, total_amount);
+    stop_cheat_caller_address(token_address);
+
+    let initial_lp_balance = token_dispatcher.balance_of(lp);
+    let initial_treasury_balance = token_dispatcher.balance_of(TREASURY_ADDRESS());
+    let initial_recipient_balance = token_dispatcher.balance_of(RECIPIENT_ADDRESS());
+
+    let mut spy = spy_events();
+
+    start_cheat_caller_address(gateway_address, lp);
+    let result = gateway_dispatcher
+        .settle_in(
+            order_id,
+            token_address,
+            DEFAULT_AMOUNT,
+            SENDER_FEE_RECIPIENT_ADDRESS(),
+            DEFAULT_FEE,
+            RECIPIENT_ADDRESS(),
+            100,
+            rebate_percent,
+        );
+    stop_cheat_caller_address(gateway_address);
+
+    assert(result, 'settle_in rebate should succeed');
+
+    let amount_to_settle = DEFAULT_AMOUNT - gross_protocol_fee;
+    spy
+        .assert_emitted(
+            @array![
+                (
+                    gateway_address,
+                    Gateway::Event::SettleIn(
+                        SettleIn {
+                            order_id,
+                            liquidity_provider: lp,
+                            recipient: RECIPIENT_ADDRESS(),
+                            amount: amount_to_settle,
+                            token: token_address,
+                            aggregator_fee: gross_protocol_fee,
+                            rate: 100,
+                            rebate_percent,
+                        },
+                    ),
+                ),
+            ],
+        );
+
+    let order = gateway_dispatcher.get_order_info(order_id);
+    assert(order.protocol_fee == gross_protocol_fee, 'protocol_fee must be gross');
+    assert(order.amount == amount_to_settle, 'recipient net wrong');
+
+    // LP spent principal+sender_fee, got rebate back (sender fee split may also move tokens).
+    let final_lp_balance = token_dispatcher.balance_of(lp);
+    assert(
+        initial_lp_balance - final_lp_balance == total_amount - rebate_amount,
+        'LP should receive rebate',
+    );
+
+    let final_treasury_balance = token_dispatcher.balance_of(TREASURY_ADDRESS());
+    assert(
+        final_treasury_balance
+            - initial_treasury_balance == net_treasury_fee
+            + sender_fee_treasury_share,
+        'Treasury net + sender share',
+    );
+
+    let final_recipient_balance = token_dispatcher.balance_of(RECIPIENT_ADDRESS());
+    assert(
+        final_recipient_balance - initial_recipient_balance == amount_to_settle,
+        'Recipient gets net principal',
+    );
+}
+
+#[test]
+fn test_settle_in_full_rebate() {
+    let (gateway_address, gateway_dispatcher, _, token_address, token_dispatcher) =
+        setup_complete();
+
+    let lp = LIQUIDITY_PROVIDER_ADDRESS();
+    let order_id: felt252 = 'settle_in_full_rebate';
+    let rebate_percent: u64 = MAX_BPS.try_into().unwrap();
+    let gross_protocol_fee = (DEFAULT_AMOUNT * PROVIDER_TO_TREASURY.into()) / MAX_BPS;
+    assert(gross_protocol_fee > 0, 'precondition: proto fee > 0');
+    // Zero sender fee so treasury delta is only the (zero) net protocol fee.
+    let sender_fee: u256 = 0;
+    let total_amount = DEFAULT_AMOUNT;
+
+    store(
+        token_address,
+        map_entry_address(selector!("ERC20_balances"), array![lp.into()].span()),
+        array![total_amount.low.into(), total_amount.high.into()].span(),
+    );
+
+    start_cheat_caller_address(token_address, lp);
+    token_dispatcher.approve(gateway_address, total_amount);
+    stop_cheat_caller_address(token_address);
+
+    let initial_lp_balance = token_dispatcher.balance_of(lp);
+    let initial_treasury_balance = token_dispatcher.balance_of(TREASURY_ADDRESS());
+
+    start_cheat_caller_address(gateway_address, lp);
+    let result = gateway_dispatcher
+        .settle_in(
+            order_id,
+            token_address,
+            DEFAULT_AMOUNT,
+            SENDER_FEE_RECIPIENT_ADDRESS(),
+            sender_fee,
+            RECIPIENT_ADDRESS(),
+            100,
+            rebate_percent,
+        );
+    stop_cheat_caller_address(gateway_address);
+
+    assert(result, 'full rebate should succeed');
+
+    let order = gateway_dispatcher.get_order_info(order_id);
+    assert(order.protocol_fee == gross_protocol_fee, 'gross fee still stored');
+
+    let final_lp_balance = token_dispatcher.balance_of(lp);
+    assert(
+        initial_lp_balance - final_lp_balance == total_amount - gross_protocol_fee,
+        'LP gets full protocol rebate',
+    );
+
+    let final_treasury_balance = token_dispatcher.balance_of(TREASURY_ADDRESS());
+    assert(final_treasury_balance == initial_treasury_balance, 'treasury gets 0 net protocol');
+}
+
+#[test]
+#[should_panic(expected: ('InvalidRebatePercent',))]
+fn test_settle_in_invalid_rebate() {
+    let (gateway_address, gateway_dispatcher, _, token_address, token_dispatcher) =
+        setup_complete();
+
+    let lp = LIQUIDITY_PROVIDER_ADDRESS();
+    let total_amount = DEFAULT_AMOUNT + DEFAULT_FEE;
+
+    store(
+        token_address,
+        map_entry_address(selector!("ERC20_balances"), array![lp.into()].span()),
+        array![total_amount.low.into(), total_amount.high.into()].span(),
+    );
+
+    start_cheat_caller_address(token_address, lp);
+    token_dispatcher.approve(gateway_address, total_amount);
+    stop_cheat_caller_address(token_address);
+
+    start_cheat_caller_address(gateway_address, lp);
+    gateway_dispatcher
+        .settle_in(
+            'bad_rebate',
+            token_address,
+            DEFAULT_AMOUNT,
+            SENDER_FEE_RECIPIENT_ADDRESS(),
+            DEFAULT_FEE,
+            RECIPIENT_ADDRESS(),
+            100,
+            150_000,
+        );
+    stop_cheat_caller_address(gateway_address);
+}
+
+#[test]
+fn test_settle_in_zero_fx_fee_ignores_rebate() {
+    let (gateway_address, gateway_dispatcher, setting_manager, token_address, token_dispatcher) =
+        setup_complete();
+
+    // Zero provider_to_treasury → no protocol fee, rebate is a no-op.
+    start_cheat_caller_address(gateway_address, OWNER_ADDRESS());
+    setting_manager.set_token_fee_settings(token_address, 0, 0);
+    stop_cheat_caller_address(gateway_address);
+
+    let lp = LIQUIDITY_PROVIDER_ADDRESS();
+    let order_id: felt252 = 'settle_in_zero_fx';
+    let total_amount = DEFAULT_AMOUNT + DEFAULT_FEE;
+
+    store(
+        token_address,
+        map_entry_address(selector!("ERC20_balances"), array![lp.into()].span()),
+        array![total_amount.low.into(), total_amount.high.into()].span(),
+    );
+
+    start_cheat_caller_address(token_address, lp);
+    token_dispatcher.approve(gateway_address, total_amount);
+    stop_cheat_caller_address(token_address);
+
+    start_cheat_caller_address(gateway_address, lp);
+    let result = gateway_dispatcher
+        .settle_in(
+            order_id,
+            token_address,
+            DEFAULT_AMOUNT,
+            SENDER_FEE_RECIPIENT_ADDRESS(),
+            DEFAULT_FEE,
+            RECIPIENT_ADDRESS(),
+            100,
+            50_000,
+        );
+    stop_cheat_caller_address(gateway_address);
+
+    assert(result, 'zero fx fee settle_in ok');
+    let order = gateway_dispatcher.get_order_info(order_id);
+    assert(order.protocol_fee == 0, 'no protocol fee');
+    assert(order.amount == DEFAULT_AMOUNT, 'full amount to recipient');
 }

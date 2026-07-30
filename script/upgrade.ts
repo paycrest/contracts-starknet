@@ -16,6 +16,7 @@ import {
   getStrkBalanceWei,
 } from "./utils";
 import dotenv from "dotenv";
+import { hash } from "starknet";
 
 dotenv.config();
 
@@ -89,32 +90,59 @@ async function upgradeGateway() {
 
     console.log(" Loading new compiled contract...");
     const { sierra, casm } = await loadCompiledContract("Gateway");
+    const computedClassHash = hash.computeContractClassHash(sierra);
+    console.log(`   Computed class hash: ${computedClassHash}`);
 
-    console.log("\n Declaring new contract class...");
-    const declarePayload = { contract: sierra, casm: casm };
-    const feePreview = await account.estimateDeclareFee(declarePayload);
-    const strkWei = await getStrkBalanceWei(network, deployerIdentity.configuredAddress);
-    console.log(` Estimated declare overall_fee (FRI): ${feePreview.overall_fee.toString()}`);
-    console.log(` Deployer STRK balance (smallest unit): ${strkWei.toString()}`);
-    if (strkWei < feePreview.overall_fee) {
-      throw new Error(
-        `Deployer STRK balance is below the node's estimated declare fee. ` +
-          `Add STRK to ${deployerIdentity.configuredAddress} (fees are paid in STRK, not ETH/USDC). ` +
-          `Estimated declare fee (FRI): ${feePreview.overall_fee}, STRK balance (wei): ${strkWei}.`
-      );
-    }
-    const declareResponse = await account.declareIfNot(declarePayload, {
-      resourceBounds: feePreview.resourceBounds,
-    });
-
-    if (declareResponse.transaction_hash) {
-      console.log(`   Declaration TX: ${declareResponse.transaction_hash}`);
-      console.log(`   Explorer: ${getExplorerUrl(network, declareResponse.transaction_hash)}`);
-      await waitForTransaction(provider, declareResponse.transaction_hash);
+    let newClassHash = computedClassHash;
+    let alreadyDeclared = false;
+    try {
+      await provider.getClassByHash(computedClassHash);
+      alreadyDeclared = true;
+      console.log("\n Class already declared on-chain — skipping declare.");
+    } catch {
+      alreadyDeclared = false;
     }
 
-    const newClassHash = declareResponse.class_hash;
-    console.log(`   New Class Hash: ${newClassHash}`);
+    if (!alreadyDeclared) {
+      console.log("\n Declaring new contract class...");
+      const declarePayload = { contract: sierra, casm: casm };
+      const feePreview = await account.estimateDeclareFee(declarePayload);
+      const strkWei = await getStrkBalanceWei(network, deployerIdentity.configuredAddress);
+      console.log(` Estimated declare overall_fee (FRI): ${feePreview.overall_fee.toString()}`);
+      console.log(` Deployer STRK balance (smallest unit): ${strkWei.toString()}`);
+      if (strkWei < feePreview.overall_fee) {
+        throw new Error(
+          `Deployer STRK balance is below the node's estimated declare fee. ` +
+            `Add STRK to ${deployerIdentity.configuredAddress} (fees are paid in STRK, not ETH/USDC). ` +
+            `Estimated declare fee (FRI): ${feePreview.overall_fee}, STRK balance (wei): ${strkWei}.`
+        );
+      }
+      const declareResponse = await account.declareIfNot(declarePayload, {
+        resourceBounds: feePreview.resourceBounds,
+      });
+
+      if (declareResponse.transaction_hash) {
+        console.log(`   Declaration TX: ${declareResponse.transaction_hash}`);
+        console.log(`   Explorer: ${getExplorerUrl(network, declareResponse.transaction_hash)}`);
+        await waitForTransaction(provider, declareResponse.transaction_hash);
+      }
+
+      newClassHash = declareResponse.class_hash || computedClassHash;
+    }
+
+    console.log(`   Class Hash: ${newClassHash}`);
+
+    // Skip upgrade tx when proxy already points at this class.
+    const currentImpl = await provider.getClassHashAt(gatewayContract.address);
+    console.log(`   Current implementation: ${currentImpl}`);
+    if (BigInt(currentImpl) === BigInt(newClassHash)) {
+      console.log("\n Proxy already at this class hash — nothing to upgrade.");
+      return {
+        contractAddress: gatewayContract.address,
+        newClassHash,
+        transactionHash: undefined,
+      };
+    }
 
     // Upgrade the contract to the new class hash
     console.log("\n Upgrading contract...");

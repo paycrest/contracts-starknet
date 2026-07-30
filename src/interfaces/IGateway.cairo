@@ -45,6 +45,7 @@ pub struct SettleIn {
     pub token: ContractAddress,
     pub aggregator_fee: u256,
     pub rate: u128,
+    pub rebate_percent: u64,
 }
 
 /// Emitted when an aggregator refunds a transaction.
@@ -133,6 +134,7 @@ pub trait IGateway<TContractState> {
         sender_fee: u256,
         recipient: ContractAddress,
         rate: u128,
+        rebate_percent: u64,
     ) -> bool;
 
     /// Refunds to the specified refundable address.
