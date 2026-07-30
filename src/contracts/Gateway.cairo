@@ -315,6 +315,7 @@ pub mod Gateway {
             sender_fee: u256,
             recipient: ContractAddress,
             rate: u128,
+            rebate_percent: u64,
         ) -> bool {
             self.pausable.assert_not_paused();
 
@@ -322,6 +323,7 @@ pub mod Gateway {
             assert(existing_order.sender.is_zero(), 'OrderAlreadyExists');
 
             let max_bps = self.gateway_setting_manager.get_max_bps();
+            assert(rebate_percent <= max_bps.try_into().unwrap(), 'InvalidRebatePercent');
 
             self._handler(token, amount, recipient, sender_fee_recipient, sender_fee);
 
@@ -332,26 +334,31 @@ pub mod Gateway {
 
             let settings = self.gateway_setting_manager.get_token_fee_settings(token);
 
-            let mut aggregator_fee = 0;
+            // Gross treasury fee from principal (EVM parity). Recipient gets amount - gross;
+            // rebate share of gross is returned to the settle_in caller (LP).
+            let mut gross_treasury_fee: u256 = 0;
             let mut amount_to_settle = amount;
             if settings.provider_to_treasury > 0 {
-                aggregator_fee = (amount * settings.provider_to_treasury.into()) / max_bps;
-                if aggregator_fee > 0 {
-                    amount_to_settle = amount - aggregator_fee;
+                gross_treasury_fee = (amount * settings.provider_to_treasury.into()) / max_bps;
+                if gross_treasury_fee > 0 {
+                    amount_to_settle = amount - gross_treasury_fee;
                 }
             }
 
-            if aggregator_fee > 0 {
-                let treasury = self.gateway_setting_manager.get_treasury_address();
-                erc20.transfer(treasury, aggregator_fee);
+            let mut treasury_fee = gross_treasury_fee;
+            let mut rebate_amount: u256 = 0;
+            if treasury_fee > 0 && rebate_percent > 0 {
+                rebate_amount = (treasury_fee * rebate_percent.into()) / max_bps;
+                treasury_fee -= rebate_amount;
             }
 
+            // Arm OrderAlreadyExists before external transfers (CEI).
             let new_order = Order {
                 sender: recipient,
                 token,
                 sender_fee_recipient,
                 sender_fee,
-                protocol_fee: aggregator_fee,
+                protocol_fee: gross_treasury_fee,
                 is_fulfilled: true,
                 is_refunded: false,
                 refund_address: caller,
@@ -360,6 +367,13 @@ pub mod Gateway {
             };
             self.order.entry(order_id).write(new_order);
 
+            if treasury_fee > 0 {
+                let treasury = self.gateway_setting_manager.get_treasury_address();
+                erc20.transfer(treasury, treasury_fee);
+            }
+            if rebate_amount > 0 {
+                erc20.transfer(caller, rebate_amount);
+            }
             erc20.transfer(recipient, amount_to_settle);
 
             // Handle fee splitting after order state is recorded
@@ -378,8 +392,9 @@ pub mod Gateway {
                         recipient,
                         amount: amount_to_settle,
                         token,
-                        aggregator_fee,
+                        aggregator_fee: gross_treasury_fee,
                         rate,
+                        rebate_percent,
                     },
                 );
 

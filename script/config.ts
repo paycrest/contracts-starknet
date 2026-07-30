@@ -51,7 +51,7 @@ export const NETWORKS: { [chainId: string]: NetworkConfig } = {
         providerToTreasury: PROVIDER_TO_TREASURY_FEE,
       },
     },
-    gatewayContract: "0x6980c20ab998c1c0c62b55dd87d7329da583ee4eae58fbadee8152841447419",
+    gatewayContract: "0x06ff3a3b1532da65594fc98f9ca7200af6c3dbaf37e7339b0ebd3b3f2390c583",
   },
 
   /**
