@@ -352,7 +352,9 @@ pub mod Gateway {
                 treasury_fee -= rebate_amount;
             }
 
-            // Arm OrderAlreadyExists before external transfers (CEI).
+            // Arm OrderAlreadyExists before treasury / rebate / recipient transfers.
+            // Note: deposit transfer_from above already ran; this write only protects
+            // against double-settlement of those outbound transfers, not the deposit.
             let new_order = Order {
                 sender: recipient,
                 token,
